@@ -66,7 +66,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/server/flagz"
 	"k8s.io/apiserver/pkg/server/healthz"
-	"k8s.io/apiserver/pkg/server/signals"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	clientset "k8s.io/client-go/kubernetes"
 	v1core "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -295,6 +294,11 @@ is checked every 20 seconds (also configurable with a flag).`,
 			if err := checkPermissions(ctx); err != nil {
 				logger.Error(err, "Kubelet running with insufficient permissions")
 			}
+			// make the kubelet's config safe for logging
+			config := kubeletServer.KubeletConfiguration.DeepCopy()
+			for k := range config.StaticPodURLHeader {
+				config.StaticPodURLHeader[k] = []string{"<masked>"}
+			}
 
 			// Log skipped drop-in files if any were encountered during configuration merge
 			if len(skippedDropinFiles) > 0 {
@@ -303,8 +307,8 @@ is checked every 20 seconds (also configurable with a flag).`,
 				}
 			}
 
-			// set up signal context for kubelet shutdown
-			ctx := signals.SetupSignalContext()
+			// log the kubelet's config for inspection
+			logger.V(5).Info("KubeletConfiguration", "configuration", klog.Format(config))
 
 			utilfeature.DefaultMutableFeatureGate.AddMetrics(featuremetrics.RecordFeatureInfo)
 			// run the kubelet
@@ -535,7 +539,8 @@ func UnsecuredDependencies(ctx context.Context, s *options.KubeletServer, featur
 		OSInterface:         kubecontainer.RealOS{},
 		VolumePlugins:       plugins,
 		DynamicPluginProber: GetDynamicPluginProber(ctx, s.VolumePluginDir, pluginRunner),
-		TLSOptions:          tlsOptions}, nil
+		TLSOptions:          tlsOptions,
+	}, nil
 }
 
 // Run runs the specified KubeletServer with the given Dependencies. This should never exit.
@@ -965,7 +970,6 @@ func run(ctx context.Context, s *options.KubeletServer, kubeDeps *kubelet.Depend
 			kubeDeps.Recorder,
 			kubeDeps.KubeClient,
 		)
-
 		if err != nil {
 			return err
 		}
@@ -1367,7 +1371,8 @@ func createAndInitKubelet(
 	kubeDeps *kubelet.Dependencies,
 	hostname string,
 	nodeName types.NodeName,
-	nodeIPs []net.IP) (k kubelet.Bootstrap, err error) {
+	nodeIPs []net.IP,
+) (k kubelet.Bootstrap, err error) {
 	// TODO: block until all sources have delivered at least one update to the channel, or break the sync loop
 	// up into "per source" synchronizations
 
